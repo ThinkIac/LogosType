@@ -139,7 +139,7 @@ test('dry-run and write share the same checked output and preserve existing file
   fs.mkdirSync(path.join(root, 'node_modules'));
   const input = path.join(root, 'src', 'math.js');
   const source = [
-    '/** @param {number} value @returns {number} */',
+    "/** @param {number} value - User's value with space @returns {number} */",
     'export const double = value => value * 2;',
     '// A tag in a string does not register anything.',
     'const echo = "/** @register_tool fake */";',
@@ -187,4 +187,124 @@ test('diagnoses missing types and duplicate names', t => {
   assert.equal(duplicate.status, 1);
   assert.equal(duplicate.stdout, '');
   assert.equal((duplicate.stderr.match(/duplicate resource tool:product/g) || []).length, 2);
+});
+
+test('generates one schema for a router input and literal output and preserves method variants', t => {
+  const root = fixture(t);
+  fs.writeFileSync(path.join(root, 'index.js'), [
+    '/** @register_router cats @method GET @body { id: number } */',
+    'function anyResource(args) { return { status: 200, message: 123 } }',
+    '/** @register_router cats @method POST */',
+    'export function create() { return { status: 201 } }',
+  ].join('\n'));
+  const result = runCli(root, '.', '--write');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /confirm the router input source/);
+  const destination = path.join(root, '.logostype-migration', 'index.type');
+  const source = fs.readFileSync(destination, 'utf8');
+  const schema = fs.readFileSync(destination.replace('.type', '.schema'), 'utf8');
+  assert.match(schema, /type router_cats_Input_args \{\n  id Float/);
+  assert.match(schema, /type router_cats_Output \{\n  status Int\n  message Int/);
+  const { handler, docs, declarations } = compileFile(destination, source);
+  assert.deepEqual(handler({ id: 12 }), { status: 200, message: 123 });
+  assert.deepEqual(declarations.map(resource => resource.name), ['cats', 'cats_post']);
+  assert.match(docs.cats, /@path cats\n@method GET/);
+  assert.match(docs.cats_post, /@path cats\n@method POST/);
+});
+
+test('discovers custom providers and checks the declared tags', t => {
+  const root = fixture(t);
+  fs.writeFileSync(path.join(root, 'providers.type'), 'module job = (resource) ->\n  @tag {number} priority\n  resource');
+  fs.writeFileSync(path.join(root, 'old.js'), [
+    '/** @register_job email @priority 2 @returns {string} */',
+    'export function email() { return "hello" }',
+    '/** @register_unknown unrelated @returns {string} */',
+    'export function unrelated() { return "other" }',
+    '/** @register_job missing @returns {string} */',
+    'export function missing() { return "where" }',
+    'const callbacks = {',
+    '  /** @register_job nested @priority 2 */',
+    '  nested() { return "nested" }',
+    '}',
+  ].join('\n'));
+  const dry = runCli(root, '.');
+  assert.equal(dry.status, 1);
+  assert.match(dry.stdout, /job email = \(\): string ->\n\+  @priority 2/);
+  assert.match(dry.stderr, /provider unknown was not found/);
+  assert.match(dry.stderr, /provider job requires @priority/);
+  assert.match(dry.stderr, /handler binding the migrator could not resolve/);
+});
+
+test('uses examples for branch-dependent results without loading JavaScript modules', t => {
+  const root = fixture(t);
+  fs.writeFileSync(path.join(root, 'old.cjs'), [
+    'throw new Error("must not execute at generation time");',
+    '/** @register_tool lookup @param {boolean} found */',
+    'exports.lookup = function (found) {',
+    '  if (found) return { success: true, name: "Mimi" }',
+    '  return { success: false, error: "Missing" }',
+    '}',
+    '/** @register_tool external */',
+    'exports.external = function () { return getExternalResult() }',
+  ].join('\n'));
+  fs.writeFileSync(path.join(root, 'examples.json'), JSON.stringify({
+    'old.cjs#lookup': [{ args: [true] }, { args: [false] }],
+    'old.cjs#external': [{ args: [] }, { args: [], output: { count: 2 } }],
+  }));
+  const dry = runCli(root, '.', '--examples', 'examples.json');
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.match(dry.stdout, /\+  name String\?\n\+  error String\?/);
+  assert.match(dry.stdout, /type tool_external_Output \{\n\+  count Int/);
+  assert.match(dry.stderr, /return shape inferred from 2 example/);
+  assert.match(dry.stderr, /example needs a captured output/);
+});
+
+test('plans each package in a workspace with its own resource identities', t => {
+  const root = fixture(t);
+  for (const name of ['one', 'two']) {
+    const dir = path.join(root, name);
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name }));
+    fs.writeFileSync(path.join(dir, 'index.cjs'), '/** @register_hook boot */\nmodule.exports = function boot() { return true }\n');
+  }
+  const dry = runCli(root, '.', '--workspace');
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.match(dry.stdout, /one[/\\]index.type/);
+  assert.match(dry.stdout, /two[/\\]index.type/);
+  assert.match(dry.stdout, /hook boot = \(\): boolean ->\n\+  @event "boot"/);
+  assert.match(dry.stderr, /2 resource\(s\) proposed, 0 skipped/);
+});
+
+test('keeps legacy boolean tag semantics and retains nonliteral defaults in the adapter', t => {
+  const root = fixture(t);
+  const filename = path.join(root, 'old.cjs');
+  const destination = path.join(root, 'old.type');
+  const source = [
+    '/** @register_router cats @requireCredential false @streaming on @method POST */',
+    '/** @param {object} req @returns {number} */',
+    'exports.cats = function (req = { count: 4 }) { return req.count }',
+  ].join('\n');
+  fs.writeFileSync(filename, source);
+  const result = migrateSource(source, { filename, destination });
+  assert.equal(result.resources.length, 1, JSON.stringify(result.diagnostics));
+  assert.match(result.diagnostics.map(item => item.message).join('\n'), /non-literal default stays/);
+  const { handler, docs } = compileFile(destination, outputPreamble + result.resources[0].source);
+  assert.equal(handler(), 4);
+  assert.equal(handler({ count: 8 }), 8);
+  assert.match(docs.cats_post, /@requireCredential true/);
+  assert.match(docs.cats_post, /@streaming true/);
+});
+
+test('emits a schema-only contract for an ordinary JSDoc export', t => {
+  const root = fixture(t);
+  fs.writeFileSync(path.join(root, 'cats.js'), [
+    '/** @param {?number} [id] @returns {{ id: number, name: string }} */',
+    'export function lookup(id) { return { id, name: "Mimi" } }',
+  ].join('\n'));
+  const dry = runCli(root, '.', '--contracts');
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.match(dry.stdout, /cats\.schema/);
+  assert.doesNotMatch(dry.stdout, /cats\.type/);
+  assert.match(dry.stdout, /_Input \{\n\+  id Float\?\n/);
+  assert.match(dry.stdout, /_Output \{\n\+  id Float\n\+  name String/);
 });

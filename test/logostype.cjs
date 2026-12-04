@@ -310,3 +310,20 @@ test('extension hooks infer local and external named fields and nullable results
  const compiled = run(hook.source);
  assert.equal(compiled.exports.preview({message:'hello', flowId:'forged'}, {flowId:'host'}), 'host');
 });
+
+test('capability hosts validate schema contract objects and preserve custom domain matching', async () => {
+  const catalog = language.compileCatalog({
+    package: 'cats',
+    schemas: [{ filename: 'contracts.schema',
+      source: 'type Lookup { id Int } type Cat { names String[] nickname String? }' }],
+    sources: [{ filename: 'cats.type', source: '"use strict";\nrouter cats = (input: Lookup): Cat -> {names: ["Mimi"]}' }],
+  });
+  const $ = language.createCapabilityHost({
+    package: 'caller',
+    catalogForPackage: () => catalog,
+    dispatch: async ({ args }) => ({ found: true, value: args[0].id === 1 ? { names: ['Mimi'] } : { names: [123] } }),
+  });
+  assert.deepEqual(await $('cats::router:cats', { id: 1 }), { names: ['Mimi'] });
+  await assert.rejects(() => $('cats::router:cats', { id: '1' }), /argument input expects Lookup/);
+  await assert.rejects(() => $('cats::router:cats', { id: 2 }), /return expects Cat/);
+});

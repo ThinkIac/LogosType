@@ -91,7 +91,7 @@ O compositor dá prioridade a `schema.prisma` na raiz sobre campos
 conflitantes de fragmentos. Para manter essa precedência, passe o resultado de
 `composePackageSchema` ao compilador como
 `schemas: [{ filename: composed.outputPath, source: composed.schema }]`.
-A descoberta automática de `.schema` pelo Lógos continua proposta. As três
+O compositor de banco deixa arquivos `.schema` fora da descoberta. O catálogo de recursos do Lógos os lê junto dos arquivos `.type`. As três
 extensões usam a mesma sintaxe de declarações compatível com Prisma no
 LogosType. O Scriba interpreta o subconjunto aceito pelo seu parser.
 
@@ -204,45 +204,93 @@ declarações tipadas das fontes fornecidas a `compileCatalog`.
 
 ## Migrar JavaScript com JSDoc
 
-A CLI `logostype-migrate` lê um arquivo `.js`, `.mjs` ou `.cjs`, ou percorre
-um diretório. Por padrão, mostra um diff dos arquivos `.type`. Use `--write`
-para gravar o resultado. A saída padrão fica em `.logostype-migration/` dentro
-do diretório analisado. Ao informar um arquivo, a saída padrão fica ao lado
-dele. A CLI preserva os arquivos de origem e recusa sobrescrever saídas que
-tenham conteúdo diferente.
+`logostype-migrate` encontra `@register_*` em JavaScript e gera declarações
+`.type`. Quando a entrada ou a saída estruturada está documentada ou pode ser
+inferida, gera as declarações de tipo em um `.schema` ao lado do `.type`.
 
 ```sh
-logostype-migrate ./meu-pacote --dry-run
+logostype-migrate ./meu-pacote
+logostype-migrate ./packages --workspace --allow-any --require-esm
 logostype-migrate ./meu-pacote --out-dir ./migrado --write
-logostype-migrate ./src --kind query --dry-run
 ```
 
-- `@register_tool nome` gera uma declaração `tool nome`. O JSDoc pode estar
-  antes da função exportada ou no início do corpo, antes da primeira instrução.
-- `--kind query` também converte funções exportadas com `@param` ou
-  `@returns` sem registro explícito. Nesse caso, o nome da função vira o nome
-  do recurso. O host precisa fornecer o provedor indicado.
-- A assinatura usa os tipos de `@param` e `@returns`, e os valores padrão
-  literais da implementação. A CLI aceita tipos primitivos, uniões, arrays
-  e anotações de nulabilidade. `Promise<T>` em `@returns` vira o tipo
-  resolvido `T`. Tipos ausentes ou fora desse subconjunto são reportados.
-  Com `--allow-any`, a CLI emite `any` nesses pontos e indica o que revisar.
-- Retornos simples que usam literais, parâmetros e operadores conhecidos são
-  traduzidos para CoffeeScript. Os demais recebem um adaptador que chama a
-  exportação JavaScript original. O adaptador usa um caminho relativo a
-  partir do arquivo gerado. Para ferramentas com um único objeto de opções,
-  os parâmetros do recurso são reunidos em um objeto para a chamada legada.
-- Adaptadores assíncronos de ESM usam `import()`. Para adaptadores síncronos
-  de ESM, habilite `--require-esm` quando o host puder usar `require()` de ESM
-  (Node 20.19+ ou 22.12+ e um grafo de imports sem `await` no topo).
+A prévia é o padrão. `--write` grava os arquivos gerados e preserva o
+JavaScript de origem. A saída padrão é `.logostype-migration/` dentro do
+pacote ou da pasta analisada. `--workspace` trata cada subdiretório com
+`package.json` como um pacote e mantém as saídas separadas. A CLI recusa
+sobrescrever arquivos alterados. Um diagnóstico `skip` deixa o comando com
+código 1. A prévia e a gravação ainda incluem os recursos convertidos.
 
-A CLI compila a saída sem executar os módulos de origem. Casos que precisam
-de migração manual, como parâmetros rest ou registros duplicados, recebem
-um diagnóstico com arquivo e linha. Se houver casos ignorados, o comando
-retorna código 1 e ainda apresenta ou grava os recursos que conseguiu
-converter. Antes de ativar os recursos no host, retire os registros
-equivalentes da descoberta legada para evitar duplicatas. Mantenha os arquivos
-JavaScript que ainda forem chamados pelos adaptadores.
+### Usar como extensão do Lógos
+
+Instale `logostype` no workspace e adicione esta entrada ao seu
+`package.json`. Ela usa a composição de CLI do Lógos sem iniciar o runtime.
+
+```json
+{
+  "logos": {
+    "cli": {
+      "untranspile": "logostype/lib/logostype/migration-command.js"
+    }
+  }
+}
+```
+
+```sh
+logos untranspile meu-pacote
+logos untranspile ./packages --workspace --out-dir ./migrado --write
+```
+
+### Provedores e compatibilidade
+
+- O migrador reconhece as convenções de `tool`, `router`, `hook`,
+  `command`, `predicate`, `middleware`, `response`, `context` e
+  `module`. Preserva os metadados da declaração e separa o método do caminho
+  em rotas. Instalações legadas de módulos geram recursos `legacyModule`, que
+  precisam de um provedor para o contrato `install(container)`.
+- Um `module` em um arquivo `.type` do pacote pode declarar o contrato de
+  um provedor novo usando `@tag`. Use `--providers` com um arquivo ou
+  diretório para fornecer contratos definidos fora do pacote. A CLI verifica
+  a presença dos metadados obrigatórios e sinaliza registros sem provedor
+  conhecido. A publicação de recursos convertidos depende dos provedores do
+  host. Em rotas, revise a origem dos argumentos descritos por `@body`.
+- `--contracts` gera schemas para funções comuns exportadas com JSDoc.
+  `--kind query` converte esses exports em recursos com `@param` ou `@returns`
+  sem registro explícito. Tipos que o migrador não consegue determinar
+  aparecem no diagnóstico. `--allow-any` emite `any` nesses pontos para
+  revisão.
+- Corpos simples são traduzidos para CoffeeScript. Adaptadores para outros
+  corpos chamam a exportação JavaScript original por caminho relativo.
+  Adaptadores assíncronos de ESM usam `import()`. Use `--require-esm` para
+  ESM síncrono em um host que suporta `require()` de ESM, como Node 20.19+
+  ou 22.12+, com um grafo de imports sem `await` no topo.
+
+### Inferir contratos a partir de exemplos
+
+Passe `--examples exemplos.json`. As chaves usam o caminho relativo ao
+diretório analisado e o nome da função separados por `#`. Em modo workspace,
+inclua a pasta do pacote no caminho. Cada caso aceita `args` e um
+`output` opcional capturado em um teste:
+
+```json
+{
+  "src/cats.js#lookup": [
+    { "args": [1], "output": { "found": true, "name": "Mimi" } },
+    { "args": [2], "output": { "found": false } }
+  ]
+}
+```
+
+Com apenas `args`, a CLI interpreta expressões puras, leituras de dados e
+retornos condicionais sobre valores JSON. O avaliador tem acesso apenas às
+entradas do exemplo. Para handlers que chamam dependências ou usam sintaxe
+fora desse subconjunto, forneça o `output` do seu teste. A CLI registra
+quando a saída foi inferida por amostragem para revisão de casos não cobertos.
+
+O catálogo do LogosType resolve referências como `CatsInput.id`. Em execução,
+`createCapabilityHost` também valida estruturas `type` presentes no
+catálogo de schemas. Provedores que despacham por outra interface podem usar
+`createSchemaMatcher(createSchemaCatalog(schemas))`.
 
 ## Desenvolvimento
 
