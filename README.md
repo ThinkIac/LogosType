@@ -202,6 +202,48 @@ execução. Catálogos ausentes ou incompatíveis, referências ambíguas e viol
 de assinatura produzem `LOGOS_CONTRACT_MISMATCH`. O catálogo cobre as
 declarações tipadas das fontes fornecidas a `compileCatalog`.
 
+## Migrar JavaScript com JSDoc
+
+A CLI `logostype-migrate` lê um arquivo `.js`, `.mjs` ou `.cjs`, ou percorre
+um diretório. Por padrão, mostra um diff dos arquivos `.type`. Use `--write`
+para gravar o resultado. A saída padrão fica em `.logostype-migration/` dentro
+do diretório analisado. Ao informar um arquivo, a saída padrão fica ao lado
+dele. A CLI preserva os arquivos de origem e recusa sobrescrever saídas que
+tenham conteúdo diferente.
+
+```sh
+logostype-migrate ./meu-pacote --dry-run
+logostype-migrate ./meu-pacote --out-dir ./migrado --write
+logostype-migrate ./src --kind query --dry-run
+```
+
+- `@register_tool nome` gera uma declaração `tool nome`. O JSDoc pode estar
+  antes da função exportada ou no início do corpo, antes da primeira instrução.
+- `--kind query` também converte funções exportadas com `@param` ou
+  `@returns` sem registro explícito. Nesse caso, o nome da função vira o nome
+  do recurso. O host precisa fornecer o provedor indicado.
+- A assinatura usa os tipos de `@param` e `@returns`, e os valores padrão
+  literais da implementação. A CLI aceita tipos primitivos, uniões, arrays
+  e anotações de nulabilidade. `Promise<T>` em `@returns` vira o tipo
+  resolvido `T`. Tipos ausentes ou fora desse subconjunto são reportados.
+  Com `--allow-any`, a CLI emite `any` nesses pontos e indica o que revisar.
+- Retornos simples que usam literais, parâmetros e operadores conhecidos são
+  traduzidos para CoffeeScript. Os demais recebem um adaptador que chama a
+  exportação JavaScript original. O adaptador usa um caminho relativo a
+  partir do arquivo gerado. Para ferramentas com um único objeto de opções,
+  os parâmetros do recurso são reunidos em um objeto para a chamada legada.
+- Adaptadores assíncronos de ESM usam `import()`. Para adaptadores síncronos
+  de ESM, habilite `--require-esm` quando o host puder usar `require()` de ESM
+  (Node 20.19+ ou 22.12+ e um grafo de imports sem `await` no topo).
+
+A CLI compila a saída sem executar os módulos de origem. Casos que precisam
+de migração manual, como parâmetros rest ou registros duplicados, recebem
+um diagnóstico com arquivo e linha. Se houver casos ignorados, o comando
+retorna código 1 e ainda apresenta ou grava os recursos que conseguiu
+converter. Antes de ativar os recursos no host, retire os registros
+equivalentes da descoberta legada para evitar duplicatas. Mantenha os arquivos
+JavaScript que ainda forem chamados pelos adaptadores.
+
 ## Desenvolvimento
 
 ```bash
