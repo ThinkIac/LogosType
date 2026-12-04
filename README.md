@@ -1,233 +1,184 @@
-# LógosType
+# LogosType
 
-LógosType é uma linguagem de recursos declarativos baseada em CoffeeScript 2.
-O pacote npm chama-se **`logostype`**. O compilador funciona sem importar Lógos;
-o host interpreta e valida as declarações e fornece as capacidades.
+**A declarative resource-oriented programming language for composable software.**
+
+Declare resources. Compose systems.
+
+LogosType extends CoffeeScript 2 with typed resource declarations, extensible resource providers, and machine-readable contracts. It is the language used to explore **DROP - Declarative Resource-Oriented Programming**, presented under the name **DROP Code**.
+
+Instead of encoding every integration inside application code, describe what a resource does and how it may be consumed. A provider defines the semantics of its resource kind; a host resolves, validates, and integrates the declared resources.
+
+Build for humans, applications, and AI agents using the same resource model.
+
+[The DROP paradigm](PARADIGM.md) · [Host capability protocol](docs/logos-capabilities-v1.md) · [Contributing](CONTRIBUTING.md)
+
+## A resource in three lines
+
+```coffee
+tool add = (a: number, b: number): number ->
+  @description "Add two numbers"
+  a + b
+```
+
+This declaration describes an operation, its input and output contract, its purpose, and its implementation. The compiler can derive structured declarations from that source. A `tool` provider and a compatible host are required to actually expose it as a tool.
+
+## Why DROP?
+
+- **Declare once:** keep behavior and its contract together, reducing duplicated integration metadata.
+- **Extend the vocabulary:** introduce resource kinds through providers rather than requiring a new compiler feature for every integration.
+- **Compose by contract:** make resources available through identities and discoverable descriptions, rather than requiring consumers to know their registration machinery.
+- **Separate execution from integration:** compile independently of the host that publishes or invokes the resources.
+- **Support humans and agents:** let documentation, discovery, and validation use the same structured contracts.
+
+DROP is a proposed programming model, not a claim that resource-oriented computing itself is new. See [PARADIGM.md](PARADIGM.md) for its scope, principles, and relationship to existing approaches.
+
+## Install from GitHub
+
+Requires Node.js 18 or later according to the repository's package manifest.
 
 ```bash
 npm install ThinkIac/LogosType#main
 ```
 
-Enquanto este PR estiver aberto, a implementação está na branch:
+For reproducible builds, pin a verified tag or commit. The package is named `logostype`; this installation example does not assume a published npm registry release.
 
-```bash
-npm install ThinkIac/LogosType#feat/declarative-typed-resources
+## Try the compiler without a runtime
+
+```js
+const { compileResource } = require('logostype');
+
+const source = `tool add = (a: number, b: number): number ->
+  @description "Add two numbers"
+  a + b`;
+
+const result = compileResource(source, { filename: 'math.type' });
+console.log(result.js);
+console.log(result.declarations);
+console.log(result.docs);
 ```
 
-## Tudo começa por um módulo
+Compilation generates JavaScript and structured declaration information. It does not launch an HTTP service, register an agent tool, or grant access to an external system.
 
-`module` e `type` são aliases completos. Ambos declaram o provedor de um recurso.
-O provedor define o contrato dos metadados com `@tag` e recebe cada recurso normalizado.
+## Define your own resource kind
+
+A provider is declared using `module` (or its alias `type`). The following example illustrates a timer-backed resource with lifecycle callbacks:
 
 ```coffee
 module task = (resource) ->
-  @description "Executa tarefas periodicamente"
   @tag {number} interval
-
   timer = null
   {
     prepare: ->
-      throw new Error "Intervalo inválido" unless resource.metadata.interval > 0
-    commit: -> timer = setInterval resource.handler, resource.metadata.interval
+      unless resource.metadata.interval > 0
+        throw new Error "Expected a positive interval"
+    commit: ->
+      timer = setInterval resource.handler, resource.metadata.interval
     rollback: -> clearInterval timer if timer?
     dispose: -> clearInterval timer if timer?
   }
 
-task cacheClean = (): void ->
-  @interval 60000
-  cache.clear()
+task heartbeat = (): void ->
+  @interval 5000
+  console.log "heartbeat"
 ```
 
-O host precisa fornecer `cache`, ou o pacote deve importá-lo. O exemplo mostra a
-semântica do agendamento, sem criar uma API global de cache.
+A compatible host must discover and activate the provider and its consumers. The example schedules a synchronous handler; production schedulers should additionally define failure, concurrency, and cancellation behavior.
 
-O Lógos prepara todos os participantes antes de publicar, reverte em ordem inversa
-se algo falhar e descarta a geração anterior após a nova publicação. O provedor
-precisa implementar compensação de seus próprios efeitos e evitar que o descarte
-da geração antiga remova a nova. `prepare` não deve publicar efeitos visíveis.
+The provider owns the integration behavior. `task`, `tool`, and `router` are not intrinsically available merely because a source file uses those names.
 
-## Assinaturas e documentação de schema
-
-```prisma
-model User {
-  # Identificador do Usuário
-  ID Int @id
-  name String # Nome do Usuário
-}
-```
-
-```coffee
-module tool = (resource) ->
-  @tag {ParamDeclaration[]} [params]
-  @tag {TypeExpression} returns
-  @tag {string} [description]
-  # Retorne prepare/commit/rollback/dispose para publicar resource.handler.
-  prepararFerramenta resource
-
-tool getUser = (ID: User.ID): User? ->
-  @description "Busca um usuário"
-  User[ID]
-
-tool updateName = (ID: User.ID, newName: User.name): User ->
-  @param newName - Nome escolhido nesta operação
-  user = User[ID]
-  throw new Error "Usuário não encontrado" unless user?
-  user.name = newName
-  user
-```
-
-`prepararFerramenta` é uma função fornecida pelo pacote do provedor. O compilador
-não publica ferramentas por conta própria. O exemplo usa `User.ID` para
-referir-se ao campo `ID` do modelo `User`, declarado como `Int`. A validação
-dinâmica de tipos de domínio usa o callback `matchesType` fornecido pelo host.
-
-| Componente | `.schema` | `.scriba` | `.prisma` |
-| --- | --- | --- | --- |
-| LogosType | Texto fornecido ao compilador | Texto fornecido ao compilador | Texto fornecido ao compilador |
-| Compositor do Lógos | Fora da descoberta | Fragmento descoberto | Fonte principal ou fragmento descoberto |
-| Parser do Scriba | Sem descoberta por extensão | Sem descoberta por extensão | Lê o conteúdo do caminho fornecido pelo host, normalmente o schema composto |
-
-O compositor dá prioridade a `schema.prisma` na raiz sobre campos
-conflitantes de fragmentos. Para manter essa precedência, passe o resultado de
-`composePackageSchema` ao compilador como
-`schemas: [{ filename: composed.outputPath, source: composed.schema }]`.
-A descoberta automática de `.schema` pelo Lógos continua proposta. As três
-extensões usam a mesma sintaxe de declarações compatível com Prisma no
-LogosType. O Scriba interpreta o subconjunto aceito pelo seu parser.
-
-`createSchemaCatalog([{ filename, source }])` retorna metadados versionados
-de modelos, campos, cardinalidade, descrições `///` presentes no texto e chaves
-primárias e únicas, inclusive compostas. Fontes diretas com modelos repetidos
-geram diagnóstico de conflito. O compositor deve receber primeiro os fragmentos
-que precisam ser mesclados.
-
-`compileCatalog` aceita a mesma lista opcional em `schemas`. Assim,
-`User.ID` resolve o campo `ID` de `User`. O catálogo preserva a anotação
-original e publica o tipo resolvido para validar argumentos e retornos. Escalares
-como `Int` usam os tipos JavaScript existentes no compilador (`number` para
-`Int`), e tipos de domínio sem mapeamento continuam a cargo de `matchesType`.
-A resolução recebe apenas texto e opera sem conexão com banco. O acesso a
-registros com `User[ID]` depende da persistência e da autorização do host.
-
-## API do compilador
-
-```js
-const { compileResource } = require('logostype');
-const result = compileResource(source, { filename: '/packages/demo/index.type' });
-// result.js: CommonJS com exports automáticos e source map inline
-// result.docs: metadados normalizados por nome do handler
-// result.declarations: kind, name, params, returns e linha original
-```
-
-## Capacidades sem import
-
-O protocolo opcional [`logos-capabilities/v1`](docs/logos-capabilities-v1.md)
-permite ao host fornecer eventos sem acoplar o compilador ao Runtime. A sintaxe
-autoral é CoffeeScript comum, como `await identity.user.get 12`; `$` é apenas a
-ponte interna do host.
-
-Fluxo: fonte `.type` → assinatura e diretivas → CoffeeScript → JavaScript + declarações
-→ host descobre provedores → valida contratos e tipos → prepara → publica.
-
-A API `compile()` e as ferramentas `coffee`/`cake` continuam compilando CoffeeScript
-convencional. Use `compileResource()` para a sintaxe LógosType. Os compiladores de
-browser existentes continuam sendo os do CoffeeScript.
-
-## Regras da primeira versão
-
-- Declarações no topo do arquivo, com assinatura em uma única linha.
-- Todo parâmetro de consumidor tem tipo; todo consumidor declara retorno.
-- O argumento `resource` do provedor é o envelope do protocolo, sem anotação obrigatória.
-- Provedores declaram contratos via `@tag`; o Lógos exige pelo menos uma tag.
-- Diretivas são estáticas, contíguas no início do corpo, e não executam por chamada.
-- Nessa posição, `@nome valor` é reservado aos metadados. Para acessar `this`, use `this.nome`.
-- Nomes como `tool`, `router`, `task` não são capacidades embutidas. O host exige seus provedores.
-- Assinaturas geram `@params` e `@returns`. Não repita essas diretivas no corpo.
-- Metadados simples usam literais; `@tag {Tipo} nome` define o contrato do provedor.
-- Funções registradas são exportadas automaticamente; auxiliares continuam locais.
-- Blocos `###` com `@register` ou `# @register` e exports explícitos continuam aceitos.
-- `void` descarta o retorno implícito do CoffeeScript, inclusive quando for Promise.
-- Este PR não implementa `on`, `before`, `after` nem notificações automáticas de chamadas.
-
-## Catálogo de recursos
-
-`compileCatalog` recebe as fontes de um pacote e devolve um catálogo versionado.
-Cada recurso inclui a identidade canônica, a assinatura e o arquivo e linha da
-declaração. As chamadas registram a posição de uso e incluem a identidade do alvo
-quando resolvidas no próprio pacote ou em um catálogo fornecido em
-`externalCatalogs`. A lista `dependencies` reúne os pacotes externos referenciados
-mesmo quando o catálogo deles ainda está indisponível.
-
-O compilador verifica a quantidade de argumentos e incompatibilidades que
-consegue demonstrar com literais nas chamadas de capacidade resolvidas. Também
-verifica retornos literais e retornos diretos de chamadas de capacidade com
-assinatura conhecida. Expressões de tipo desconhecido ficam para a execução.
+## Discover resources and their dependencies
 
 ```js
 const { compileCatalog } = require('logostype');
 
 const catalog = compileCatalog({
-  package: 'agenda',
-  sources: [
-    { filename: 'read.type', source: 'query read = (id: number): number -> id' },
-  ],
+  package: 'math',
+  sources: [{
+    filename: 'add.type',
+    source: 'tool add = (a: number, b: number): number -> a + b'
+  }]
 });
 
-const completions = catalog.resources.map(({ identity, origin }) => ({
-  label: identity,
-  definition: origin,
-}));
+console.log(catalog.resources);
 ```
 
-Para validar capacidades em execução, configure o host com um resolvedor de
-catálogos. Ele verifica os argumentos antes de despachar e o retorno quando a
-chamada termina. A versão do catálogo deve corresponder a
-`RESOURCE_CATALOG_VERSION`. O host fornece `matchesType` para tipos de domínio,
-como `User.ID`, e deve disponibilizar apenas catálogos da geração ativa
-visíveis para o chamador. A autorização do despacho continua a cargo do host.
+The catalog is intended for tooling and host integration: it carries declared interfaces, source provenance, identities, and information about resource references. External catalogs can assist resolution across packages. Compile-time diagnostics cover supported, inferable cases; dynamic contracts need host-side checks.
 
-```js
-const { createCapabilityHost } = require('logostype');
+## Compose capabilities
 
-const $ = createCapabilityHost({
-  package: 'agenda',
-  dispatch,
-  catalogForPackage: name => activeCatalogs.get(name),
-  matchesType: (name, value) => name === 'User.ID' && Number.isInteger(value),
-});
+With the optional capability protocol enabled, ordinary CoffeeScript call syntax can express a host-mediated capability reference:
+
+```coffee
+user = await identity.user.get 12
 ```
 
-Com essa configuração, uma referência dinâmica é resolvida pelo catálogo em
-execução. Catálogos ausentes ou incompatíveis, referências ambíguas e violações
-de assinatura produzem `LOGOS_CONTRACT_MISMATCH`. O catálogo cobre as
-declarações tipadas das fontes fornecidas a `compileCatalog`.
-
-## Desenvolvimento
-
-```bash
-npm run test:logostype
-npm test
-```
-
-O compilador CoffeeScript original, seus autores e sua licença MIT são preservados.
-Veja [COFFEESCRIPT.md](COFFEESCRIPT.md) e [LICENSE](LICENSE).
-
-### Named capability arguments
-
-Use `named { ... }` to select arguments by the target signature rather than by
-position.
+Named arguments are also documented:
 
 ```coffee
 result = await identity.query.get named {id: 12, label: "owner"}
 ```
 
-The capability host resolves the active target catalog and orders fields by the
-target's declaration. A missing field with a declared default is passed as
-`undefined`, allowing the provider to apply its default. Explicitly nullable
-returns can include `null` or `undefined`. The catalog checks known fields and
-literal types at the call's source location. Dynamic values require runtime
-validation before dispatch.
+These examples require the corresponding resources and a configured host. The host owns dispatch, caller identity, visibility, and authorization. A declaration or catalog entry does not grant permission to call a resource.
 
-The named object contains functional arguments only. The capability host
-supplies the caller independently. The dispatcher owns authorization,
-cancellation and tracing.
+See [logos-capabilities/v1](docs/logos-capabilities-v1.md) for host integration, call resolution, and the documented response extension protocol.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    A[LogosType source] --> B[Compiler]
+    B --> C[JavaScript]
+    B --> D[Declarations and catalog]
+    C --> E[Compatible host]
+    D --> E
+    P[Resource providers] --> E
+    E --> F[Authorized consumers]
+```
+
+| Layer | Responsibility |
+| --- | --- |
+| LogosType | Resource syntax, compilation, contract extraction, and catalog generation |
+| Provider | Resource-kind contract and integration semantics |
+| Host | Resolution, validation, lifecycle coordination, and authorization |
+| Consumer | Use of the exposed resource through its contract |
+
+Lógos is the runtime in the [ThinkIac ecosystem](https://github.com/ThinkIac). LogosType compilation does not require it. Other hosts may implement the documented integration protocol.
+
+## Type and schema integration
+
+The language supports typed parameters and returns, including schema field references. Schema sources are supplied to the compiler as text; catalog generation does not require a database connection. Host-specific domain validation and persistence remain outside the compiler.
+
+The `createSchemaCatalog`, `compileCatalog`, and `createCapabilityHost` APIs support the schema and capability workflows. Consult the existing technical documentation for schema composition, field resolution, runtime validators, generation visibility, and contract mismatch diagnostics.
+
+## AI agents and token efficiency
+
+Agents can benefit from compact declarations and structured resource catalogs, while the same abstractions remain useful for human-authored software. Reduced source verbosity may reduce output tokens and redundant edits; it does not establish lower end-to-end costs for every task.
+
+A meaningful benchmark should compare equivalent implementations, verify behavior with the same tests, and report input/output/reasoning tokens where available, retries, cost, and success rate. See the [evaluation agenda](PARADIGM.md#evaluation-agenda).
+
+## Current scope and compatibility
+
+LogosType is evolving. Its resource compiler is separate from the inherited CoffeeScript compilation interfaces. Not every CoffeeScript expression is statically verified by resource analysis; host validation is necessary for dynamic values. Resource publication, network access, persistence, security enforcement, and rollback of external side effects are host/provider responsibilities, not automatic compiler guarantees.
+
+The resource compiler is exposed through `compileResource` and `compileCatalog`. The conventional `compile`, `coffee`, and `cake` interfaces remain part of the CoffeeScript foundation.
+
+## Development
+
+```bash
+git clone https://github.com/ThinkIac/LogosType.git
+cd LogosType
+npm install
+npm run test:logostype
+npm test
+```
+
+## Documentation and license
+
+- [DROP - paradigm proposal](PARADIGM.md)
+- [Capability protocol](docs/logos-capabilities-v1.md)
+- [Original CoffeeScript documentation](COFFEESCRIPT.md)
+- [Contributing](CONTRIBUTING.md)
+- [Code of conduct](CODE_OF_CONDUCT.md)
+- [MIT license](LICENSE)
+
+LogosType builds on CoffeeScript 2 by Jeremy Ashkenas and its contributors. Its upstream history, attribution, and MIT license are preserved.
