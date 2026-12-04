@@ -162,6 +162,88 @@ LogosType is evolving. Its resource compiler is separate from the inherited Coff
 
 The resource compiler is exposed through `compileResource` and `compileCatalog`. The conventional `compile`, `coffee`, and `cake` interfaces remain part of the CoffeeScript foundation.
 
+## Migrate JavaScript with JSDoc
+
+The `logostype-migrate` command finds `register_*` declarations in JavaScript
+and generates `.type` files. It also generates companion `.schema` files when
+it can determine structured input or output types.
+
+```sh
+logostype-migrate ./meu-pacote
+logostype-migrate ./packages --workspace --allow-any --require-esm
+logostype-migrate ./meu-pacote --out-dir ./migrado --write
+```
+
+Dry-run is the default. Use `--write` to create the files while keeping the
+JavaScript sources. The default output directory is `.logostype-migration/`.
+With `--workspace`, each child directory that has a `package.json` is handled
+as a separate package. The command refuses to overwrite files with different
+content. Skipped cases produce exit code 1 and diagnostics with source locations.
+The output still includes the resources that were converted.
+
+### Use the Lógos CLI extension
+
+Install `logostype` in the workspace and add this entry to its `package.json`.
+Lógos can invoke the command through its CLI extension mechanism.
+
+```json
+{
+  "logos": {
+    "cli": {
+      "untranspile": "logostype/lib/logostype/migration-command.js"
+    }
+  }
+}
+```
+
+```sh
+logos untranspile meu-pacote
+logos untranspile ./packages --workspace --out-dir ./migrado --write
+```
+
+### Providers and compatibility
+
+- The migrator recognizes legacy `tool`, `router`, `hook`, `command`,
+  `predicate`, `middleware`, `response`, `context`, and `module`
+  conventions. Legacy module installations become `legacyModule` resources
+  that require a provider for the `install(container)` contract.
+- Declare a custom provider in a `.type` file with `module` and `@tag`,
+  or supply external declarations using `--providers`. The migrator checks
+  the required metadata. Publishing generated resources requires compatible
+  host providers. Review the source of router arguments described by `@body`.
+- `--contracts` emits schemas for ordinary exported functions with JSDoc.
+  `--kind query` converts such exports into resources for the selected provider.
+  `--allow-any` uses `any` for unknown types and identifies them for review.
+- Simple bodies are translated to CoffeeScript. Other generated handlers
+  delegate to the original JavaScript through relative paths. For synchronous
+  ESM handlers, use `--require-esm` on a host with ESM support in `require()`
+  and a module graph without top-level `await`.
+
+### Infer contracts from examples
+
+Pass `--examples examples.json`. Each key is a relative source path and
+function name joined by `#`. In workspace mode, include the package folder
+in the path. Each case accepts `args` and an optional captured `output`.
+
+```json
+{
+  "src/cats.js#lookup": [
+    { "args": [1], "output": { "found": true, "name": "Mimi" } },
+    { "args": [2], "output": { "found": false } }
+  ]
+}
+```
+
+The example evaluator handles pure expressions, data reads, and conditional
+returns over JSON inputs. Supply captured outputs for handlers that call other
+functions or use syntax outside that subset. Sample-derived types are flagged
+for review.
+
+The catalog resolves field references such as `CatsInput.id`.
+`createCapabilityHost` validates structural `type` declarations from its
+schema catalog. Providers with their own dispatch can use
+`createSchemaMatcher(createSchemaCatalog(schemas))`.
+
 ## Development
 
 ```bash

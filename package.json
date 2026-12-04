@@ -21,7 +21,8 @@
   "browser": "./lib/coffeescript-browser-compiler-legacy/coffeescript.js",
   "bin": {
     "coffee": "./bin/coffee",
-    "cake": "./bin/cake"
+    "cake": "./bin/cake",
+    "logostype-migrate": "./bin/logostype-migrate"
   },
   "files": [
     "bin",
@@ -33,7 +34,7 @@
   "scripts": {
     "test": "node ./bin/cake test",
     "test-harmony": "node --harmony ./bin/cake test",
-    "test:logostype": "node --test test/logostype.cjs"
+    "test:logostype": "node --test test/logostype.cjs test/logostype-migrate.cjs"
   },
   "homepage": "https://github.com/ThinkIac/LogosType",
   "bugs": "https://github.com/ThinkIac/LogosType/issues",
@@ -53,5 +54,8 @@
     "puppeteer": "~13.6.0",
     "underscore": "~1.13.3",
     "webpack": "~5.72.0"
+  },
+  "dependencies": {
+    "typescript": "^5.9.3"
   }
 }
